@@ -1,0 +1,86 @@
+#!/bin/bash
+# Enable/disable the utm-usb-notify background service (user launchd agent).
+#
+#   utm-usb-service enable [--vm "VM name"]   build, install and start
+#   utm-usb-service disable [--purge]         stop and remove (--purge also removes the app + log)
+#   utm-usb-service status
+set -euo pipefail
+
+LABEL="com.devtools.utm-usb-notify"
+SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP="$HOME/Applications/utm-usb-notify.app"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$HOME/Library/Logs/utm-usb-notify.log"
+DOMAIN="gui/$(id -u)"
+
+usage() { sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+build() {
+    mkdir -p "$APP/Contents/MacOS"
+    swiftc -O -o "$APP/Contents/MacOS/utm-usb-notify" "$SRC_DIR/utm-usb-notify.swift"
+    cat > "$APP/Contents/Info.plist" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$LABEL</string>
+  <key>CFBundleName</key><string>UTM USB Notify</string>
+  <key>CFBundleExecutable</key><string>utm-usb-notify</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Passes USB devices through to UTM virtual machines via utmctl.</string>
+</dict></plist>
+PL
+    codesign --force --sign - "$APP"
+}
+
+stop() { launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; }
+
+case "${1:-}" in
+enable)
+    shift
+    VM="Ubuntu 26.04"
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --vm) VM="${2:?--vm needs a value}"; shift 2 ;;
+            *) usage ;;
+        esac
+    done
+    stop
+    build
+    # Clear any earlier silent denial so macOS prompts for Automation access to UTM.
+    tccutil reset AppleEvents "$LABEL" >/dev/null 2>&1 || true
+    mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
+    cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$APP/Contents/MacOS/utm-usb-notify</string></array>
+  <key>EnvironmentVariables</key><dict><key>UTM_VM_NAME</key><string>$VM</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardErrorPath</key><string>$LOG</string>
+  <key>StandardOutPath</key><string>$LOG</string>
+</dict></plist>
+PL
+    launchctl bootstrap "$DOMAIN" "$PLIST"
+    echo "Enabled (VM: $VM). Log: $LOG"
+    echo "Also allow 'UTM USB Notify' to control UTM when prompted (Privacy & Security > Automation)."
+    echo "Approve the notification permission prompt on first run. For clickable buttons,"
+    echo "set 'UTM USB Notify' to the Alerts style in System Settings > Notifications."
+    ;;
+disable)
+    stop
+    rm -f "$PLIST"
+    if [ "${2:-}" = "--purge" ]; then rm -rf "$APP" "$LOG"; fi
+    echo "Disabled."
+    ;;
+status)
+    if launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+        echo "running"; launchctl print "$DOMAIN/$LABEL" | grep -E 'state|pid' | head -3
+    else echo "not loaded"; fi
+    ;;
+*) usage ;;
+esac
