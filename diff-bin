@@ -1,0 +1,12 @@
+#!/bin/bash
+
+if [ $# -lt 2 ]; then
+	echo "usage $(basename $0) <file1> <file2>"
+	exit 1
+fi
+
+bin1=$1
+bin2=$2
+shift 2
+
+diff -u <(xxd $bin1) <(xxd $bin2) $@
